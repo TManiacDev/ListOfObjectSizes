@@ -5,6 +5,12 @@
 import os
 import adsk.core
 
+MAX_RECURSION_DEPTH = 10
+"""
+We use a recursion to show child occurrences.
+This global number will limit the possible recursion depth.
+"""
+
 # Flag that indicates to run in Debug mode or not. When running in Debug mode
 # more information is written to the Text Command window. Generally, it's useful
 # to set this to True while developing an add-in and set it to False when you
@@ -23,13 +29,19 @@ addin_palette_id = f'{COMPANY_NAME}_{ADDIN_NAME}_palette_id'
 
 # FIXME add good comments
 design_workspace = 'FusionSolidEnvironment'
-tools_tab_id = "ToolsTab"
+""" Specify the workspace where the command will be """
+tools_tab_ids = None
 my_tab_name = None  # Only used if creating a custom Tab
 
 
 # use any other name to build a new Tab
-my_panel_id = ADDIN_NAME
-my_panel_name = 'Sizes'
+my_panel_ids = ['InspectPanel','ToolsInspectPanel']
+""" 
+Specify a list of panels where the command will be grouped.
+Each Toolbar Tab has its own panels with unique PANEL_ID.
+Keep the list empty to create a new panel.
+"""
+my_panel_name = None
 my_panel_after = ''
 
 ##############
