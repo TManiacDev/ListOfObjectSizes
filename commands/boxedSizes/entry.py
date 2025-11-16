@@ -1,5 +1,5 @@
 import adsk.core, adsk.fusion
-import os, math, csv
+import os, math, traceback, csv
 import xml.etree.ElementTree as xmlElementTree
 from ...lib import fusionAddInUtils as futil
 from ... import config
@@ -59,14 +59,56 @@ Each Toolbar Tab has its own panels with unique PANEL_ID.
 """
 
 # to bring in design and user params
-design = adsk.fusion.Design.cast(APP.activeProduct)
-userParams = design.userParameters
-rootComp = design.rootComponent
-unitsMgr = design.unitsManager
+design = None
+rootComp = None
 
 # Local list of event handlers used to maintain a reference so
 # they are not released and garbage collected.
 local_handlers = []
+
+class BoxedSizedObject:
+    """
+    a simple class to hold the data to be shown and saved
+    """
+    def __init__(self, 
+                 name:str, 
+                 level: int,
+                 length: float,
+                 width: float, 
+                 height: float):
+        self.name = name
+        self.level = level
+        self.length = length
+        self.width = width
+        self.height = height
+    
+boxedSizedObjectsList = []
+"""
+The list of boxed sized objects to show and save
+"""
+
+def componentToBoxedObject(occ: adsk.fusion.Component, level: int) -> BoxedSizedObject:
+    """
+    converts the autodesk fusion occurrence to a little object
+
+    try to include this to the class below :-/
+    """
+    occBox = occ.preciseBoundingBox
+    if occBox == None:
+        occBox = occ.boundingBox
+    
+    sizes = [ occBox.maxPoint.x-occBox.minPoint.x, 
+              occBox.maxPoint.y-occBox.minPoint.y, 
+              occBox.maxPoint.z-occBox.minPoint.z]
+    sizes.sort(reverse=True)
+    boxedobject = BoxedSizedObject(name = occ.name, 
+                                   level = level, 
+                                   length = sizes[0],
+                                   width = sizes[1],
+                                   height = sizes[2])
+    
+    return boxedobject
+
 
 # Executed when add-in is run.
 def start():
@@ -140,6 +182,11 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     """
     
     futil.log(f'{CMD_NAME} Command Created Event')
+
+    global boxedSizedObjectsList, design, rootComp
+    design = adsk.fusion.Design.cast(APP.activeProduct)
+    rootComp = design.rootComponent
+    boxedSizedObjectsList.clear()
     
     commandInputs = args.command.commandInputs
 
@@ -155,12 +202,13 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
                                              _('List visible Cmpnents only'), 
                                              True)
 
+    initSubLevels = 3
     spinInp = commandInputs.addIntegerSpinnerCommandInput('showedLevels', 
                                                           _('How many sublevels should be shown'),
                                                           1,
                                                           10,
                                                           1,
-                                                          1)
+                                                          initSubLevels)
 
     tableInput = commandInputs.addTableCommandInput('overviewTable',_('Overview'), 5, '1:5:2:2:2' )
 
@@ -174,13 +222,17 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
 
     add_header_row_to_table(tableInput, 'Component Boxing Dimensions', True)
     rootBox = rootComp.preciseBoundingBox
+    rootObj = componentToBoxedObject(rootComp, 0)
+    boxedSizedObjectsList.append(rootObj)
     add_row_to_table(tableInput, 
+                     'root_id',
                     rootComp.name, 0, 
                     rootBox.maxPoint.x-rootBox.minPoint.x, 
                     rootBox.maxPoint.y-rootBox.minPoint.y, 
                     rootBox.maxPoint.z-rootBox.minPoint.z)
     
     add_row_to_table(tableInput, 
+                     'Test_ID',
                     'Test Me with ', rootComp.occurrences.count, 
                     100, 200, 300)
     
@@ -192,6 +244,9 @@ def command_created(args: adsk.core.CommandCreatedEventArgs):
     buttonInp.isFullWidth = True
     
     futil.add_handler(args.command.execute, command_execute, local_handlers=local_handlers)
+    futil.add_handler(args.command.inputChanged, command_input_changed, local_handlers=local_handlers)
+
+    
     
 def command_execute(args: adsk.core.CommandEventArgs):
     """
@@ -205,32 +260,49 @@ def command_execute(args: adsk.core.CommandEventArgs):
     futil.log(f'{CMD_NAME} Command Execute Event')
     inputs = args.command.commandInputs
 
+def command_input_changed(args: adsk.core.InputChangedEventArgs):
+    """ 
+    This function will be called when the user changes anything in the command dialog.
+    """
+    changed_input = args.input
+    inputs = args.input.parentCommand.commandInputs
+    futil.log(f'{CMD_NAME} Input Changed Event fired from a change to {changed_input.id}')
+
+    if changed_input.id == 'saveCsv':
+        saveListToFile()
+
 def add_childs_to_table(table_input: adsk.core.TableCommandInput, occurrences: adsk.fusion.Occurrences, level = 0):
     
+    global boxedSizedObjectsList
+    count_childs_for_id = 0
+
     for child in occurrences:
+        childLevel = level + 1
+        
+        boxObject = componentToBoxedObject(child.component, childLevel)
+        boxedSizedObjectsList.append(boxObject)
         
         childBox = child.preciseBoundingBox
         if childBox == None:
             childBox = child.boundingBox
+
+        levelFill = '-'
+        levelUp = f'{levelFill:{levelFill}>{childLevel*2}}'
+        rowId = f'{childLevel}_{count_childs_for_id}'
         add_row_to_table(table_input, 
-                        f'- {child.component.name}', 2, 
-                        childBox.maxPoint.x-childBox.minPoint.x, 
-                        childBox.maxPoint.y-childBox.minPoint.y, 
-                        childBox.maxPoint.z-childBox.minPoint.z)
+                         rowId,
+                         f'{levelUp} {boxObject.name}', 
+                         boxObject.level, 
+                         boxObject.length, 
+                         boxObject.width, 
+                         boxObject.height)
         
         childComp = child.component
-
-        for childChild  in childComp.occurrences:
+        if childComp.occurrences != None:
+            add_childs_to_table(table_input, childComp.occurrences,childLevel)
+        
+        count_childs_for_id += 1
             
-            childBox = childChild.preciseBoundingBox
-            if childBox == None:
-                childBox = child.boundingBox
-            add_row_to_table(table_input, 
-                            f'---- {childChild.component.name}', 3, 
-                            childBox.maxPoint.x-childBox.minPoint.x, 
-                            childBox.maxPoint.y-childBox.minPoint.y, 
-                            childBox.maxPoint.z-childBox.minPoint.z)
-    pass
     
 #########################
 # table helper functions
@@ -254,7 +326,7 @@ def add_header_row_to_table(table_input: adsk.core.TableCommandInput, name: str,
 
 
 # Adds a new row to the table.
-def add_row_to_table(table_input: adsk.core.TableCommandInput, name: str, level, length, width, height):
+def add_row_to_table(table_input: adsk.core.TableCommandInput, row_id:str, name: str, level, length, width, height):
     """
     add a line to the coordination table
 
@@ -262,7 +334,7 @@ def add_row_to_table(table_input: adsk.core.TableCommandInput, name: str, level,
     name: name the position inside the group
     point: the Point3D element holds the coordinate values
     """
-    global unitsMgr
+    unitsMgr = design.unitsManager
     # Get the CommandInputs object associated with the parent command.
     inputs = adsk.core.CommandInputs.cast(table_input.commandInputs)
     
@@ -277,14 +349,14 @@ def add_row_to_table(table_input: adsk.core.TableCommandInput, name: str, level,
         name = 'helpMe'
     
     else: 
-        text_input = inputs.addTextBoxCommandInput(f'text_input_name_{name}', '', name, 1, True)
+        text_input = inputs.addTextBoxCommandInput(f'text_input_name_{row_id}', '', name, 1, True)
 
     x_value = adsk.core.ValueInput.createByReal(length)
     y_value = adsk.core.ValueInput.createByReal(width)
     z_value = adsk.core.ValueInput.createByReal(height)
-    x_name = f'{table_input.name}{splitSymbol}{name}{splitSymbol}X{splitSymbol}input'
-    y_name = f'{table_input.name}{splitSymbol}{name}{splitSymbol}Y{splitSymbol}input'
-    z_name = f'{table_input.name}{splitSymbol}{name}{splitSymbol}Z{splitSymbol}input'
+    x_name = f'{table_input.name}{splitSymbol}{row_id}{splitSymbol}X{splitSymbol}input' # f'{table_input.name}{splitSymbol}{name}{splitSymbol}X{splitSymbol}input'
+    y_name = f'{table_input.name}{splitSymbol}{row_id}{splitSymbol}Y{splitSymbol}input'
+    z_name = f'{table_input.name}{splitSymbol}{row_id}{splitSymbol}Z{splitSymbol}input'
     xCoordInput = inputs.addValueInput(x_name, 'X Value', unitsMgr.defaultLengthUnits, x_value)
     yCoordInput = inputs.addValueInput(y_name, 'Y Value', unitsMgr.defaultLengthUnits, y_value)
     zCoordInput = inputs.addValueInput(z_name, 'Z Value', unitsMgr.defaultLengthUnits, z_value)
@@ -299,3 +371,64 @@ def add_row_to_table(table_input: adsk.core.TableCommandInput, name: str, level,
 
     if table_input.rowCount > table_input.maximumVisibleRows:
         table_input.maximumVisibleRows = table_input.rowCount
+
+#####################################################
+# file saving functions
+#####################################################
+
+def saveListToFile():
+    """
+    The Save button was pressed
+    """
+    try:   
+        fileDialog = UI.createFileDialog()
+        fileDialog.isMultiSelectEnabled = False
+        fileDialog.title = "Get the file to read from or the file to save the parameters to"
+        fileDialog.filter = 'Text files (*.csv)'
+        fileDialog.filterIndex = 0
+        dialogResult = fileDialog.showSave()
+             
+        if dialogResult == adsk.core.DialogResults.DialogOK:
+            filename = fileDialog.filename
+        else:
+            return
+
+        writeObjectListToFile(filename, boxedSizedObjectsList)
+
+    except:
+        if UI:
+            UI.messageBox('Failed:\n{}'.format(traceback.format_exc())) 
+
+def writeObjectListToFile(filePath, objectList):
+    app = adsk.core.Application.get()
+                      
+    with open(filePath, 'w', newline='') as csvFile:
+        csvWriter = csv.writer(csvFile, dialect=csv.excel)
+        header = [f'lvl', 'name', f'length', f'width', f'height']
+        # numbers are right hand aligned and
+        # textes are left hand aligned with an additional space at start
+        csvWriter.writerow( [f'{header[0]:>3}', 
+                             f' {header[1]:<20}', 
+                             f'{header[2]:>10}', 
+                             f'{header[3]:>10}', 
+                             f'{header[4]:>10}']) 
+        for object in objectList:            
+            writeObjectToFile(csvWriter, object) 
+    
+    # get the name of the file without the path    
+    partsOfFilePath = filePath.split("/")
+    UI.messageBox('Parameters written to ' + partsOfFilePath[-1])       
+
+def writeObjectToFile(csvWriter, object: BoxedSizedObject):
+    """
+    numbers are right hand aligned and
+    textes are left hand aligned with an additional space at start
+
+    fusion uses cm so we must multiply by 10
+    """
+
+    csvWriter.writerow([f'{object.level:>3}', 
+                        f' {object.name:<20}', 
+                        f'{object.length*10:>10.3f}', 
+                        f'{object.width*10:>10.3f}', 
+                        f'{object.height*10:>10.3f}']) 
